@@ -1,0 +1,478 @@
+#!/bin/bash
+
+# 检查命令是否存在的函数
+check_command() {
+    command -v "$1" >/dev/null 2>&1 || {
+        echo "错误: $1 未安装。请安装它以继续使用。"
+        exit 1
+    }
+}
+
+# 检查依赖
+check_command "curl"
+check_command "jq"
+
+# 版本信息
+VERSION="1.2.0"
+AUTHOR="CHurricane"
+TITLE="AI Shell"
+DESCRIPTION="用自然语言快速获取shell命令，无需专业知识。"
+TITLE_ASCII="
+    _    ___           ____  _          _ _ 
+   / \  |_ _|         / ___|| |__   ___| | |
+  / _ \  | |   _____  \___ \| '_ \ / _ \ | |
+ / ___ \ | |  |_____|  ___) | | | |  __/ | |
+/_/   \_\___|         |____/|_| |_|\___|_|_|
+"
+
+CONFIG_DIR="$HOME/.config"
+CONFIG_FILE="$CONFIG_DIR/ais_config"
+DEFAULT_URL="https://api.openai.com/v1/chat/completions"  # 默认 URL
+DEFAULT_MODEL="gpt-4o-mini"
+DEFAULT_MAX_TOKENS=1000
+DEFAULT_TEMPERATURE=0.7
+# 新增变量，用于控制是否显示data内容
+SHOW_DATA=false  
+# 新增变量，用于控制是否显示response内容
+SHOW_RESPONSE=false  
+
+# 显示帮助信息
+show_help() {
+    cat << EOF
+Usage: ais [OPTION]... [MESSAGE]
+AI Shell - A command line tool that translates natural language to shell commands.
+
+Options:
+  -h, --help              显示帮助信息
+  -v, --version           显示版本信息
+  -sd, --show-data        显示发送给API的数据
+  -sr, --show-response    显示API返回的完整响应
+  seturl URL              设置API URL
+  setkey API_KEY          设置API密钥
+  setmodel MODEL          设置模型名称
+  setmax TOKENS           设置最大token数
+  settemp TEMPERATURE     设置温度参数
+  setsdata true|false     设置是否显示请求数据
+  setresponse true|false  设置是否显示响应数据
+  config                  显示当前配置
+
+Examples:
+  ais "列出当前目录文件"                    # 翻译自然语言为命令
+  ais --show-data "列出当前目录文件"        # 显示请求数据
+  ais --show-response "列出当前目录文件"    # 显示响应数据
+  ais setkey your_api_key                   # 设置API密钥
+  ais config                                # 查看当前配置
+
+EOF
+}
+
+# 显示版本信息
+show_version() {
+    echo "============================================="
+    echo "$TITLE_ASCII"
+    echo "版本信息: $VERSION"
+    echo "作者: $AUTHOR"
+    echo "描述: $TITLE - $DESCRIPTION"
+    echo "============================================="
+}
+
+# 检查配置目录是否存在，如果不存在则创建
+if [ ! -d "$CONFIG_DIR" ]; then
+    mkdir -p "$CONFIG_DIR"
+fi
+
+# 检查配置文件是否存在，如果不存在则创建
+if [ ! -f "$CONFIG_FILE" ]; then
+    touch "$CONFIG_FILE"
+    echo "初次使用请提供 URL、API_KEY、模型。"
+fi
+
+# 读取配置文件的函数
+read_config() {
+    local key="$1"
+    local value=$(grep "^${key}=" "$CONFIG_FILE" | cut -d'=' -f2)
+    echo "${value:-$2}"  # 如果找不到配置，返回默认值
+}
+
+# 写入配置文件的函数
+write_config() {
+    local key="$1"
+    local value="$2"
+    if grep -q "^${key}=" "$CONFIG_FILE"; then
+        # 如果存在，更新
+        sed -i.bak "s|^${key}=.*|${key}=${value}|" "$CONFIG_FILE" && rm -f "${CONFIG_FILE}.bak"
+    else
+        # 如果不存在，添加
+        echo "${key}=${value}" >> "$CONFIG_FILE"
+    fi
+}
+
+# 从配置文件读取配置
+URL=$(read_config "URL" "$DEFAULT_URL")
+API_KEY=$(read_config "API_KEY" "")
+MODEL=$(read_config "MODEL" "$DEFAULT_MODEL")
+MAX_TOKENS=$(read_config "MAX_TOKENS" "$DEFAULT_MAX_TOKENS")
+TEMPERATURE=$(read_config "TEMPERATURE" "$DEFAULT_TEMPERATURE")
+SHOW_DATA=$(read_config "SHOW_DATA" "false")
+SHOW_RESPONSE=$(read_config "SHOW_RESPONSE" "false")
+
+# 处理命令行参数
+case "$1" in
+    -h|--help)
+        show_help
+        exit 0
+        ;;
+    -v|--version)
+        show_version
+        exit 0
+        ;;
+    seturl)
+        if [ -n "$2" ]; then
+            URL="$2"
+            write_config "URL" "$URL"
+            echo "已设置 URL: $URL"
+            exit 0
+        else
+            echo "请提供 URL。"
+            exit 1
+        fi
+        ;;
+    setkey)
+        if [ -n "$2" ]; then
+            API_KEY="$2"
+            write_config "API_KEY" "$API_KEY"
+            echo "已设置 API_KEY: $API_KEY"
+            exit 0
+        else
+            echo "请提供 API_KEY。"
+            exit 1
+        fi
+        ;;
+    setmodel)
+        if [ -n "$2" ]; then
+            MODEL="$2"
+            write_config "MODEL" "$MODEL"
+            echo "已设置模型: $MODEL"
+            exit 0
+        else
+            echo "请提供模型。"
+            exit 1
+        fi
+        ;;
+    setmax)
+        if [ -n "$2" ]; then
+            MAX_TOKENS="$2"
+            write_config "MAX_TOKENS" "$MAX_TOKENS"
+            echo "已设置 MAX_TOKENS: $MAX_TOKENS"
+            exit 0
+        else
+            echo "请提供 MAX_TOKENS。"
+            exit 1
+        fi
+        ;;
+    settemp)
+        if [ -n "$2" ]; then
+            TEMPERATURE="$2"
+            write_config "TEMPERATURE" "$TEMPERATURE"
+            echo "已设置 TEMPERATURE: $TEMPERATURE"
+            exit 0
+        else
+            echo "请提供 TEMPERATURE。"
+            exit 1
+        fi
+        ;;
+    config)
+        echo "当前配置:"
+        echo "URL = $(read_config "URL" "$DEFAULT_URL")"
+        echo "API_KEY = $(read_config "API_KEY" "未设置")"
+        echo "MODEL = $(read_config "MODEL" "$DEFAULT_MODEL")"
+        echo "MAX_TOKENS = $(read_config "MAX_TOKENS" "$DEFAULT_MAX_TOKENS")"
+        echo "TEMPERATURE = $(read_config "TEMPERATURE" "$DEFAULT_TEMPERATURE")"
+        echo "SHOW_DATA = $(read_config "SHOW_DATA" "false")"
+        echo "SHOW_RESPONSE = $(read_config "SHOW_RESPONSE" "false")"
+        exit 0
+        ;;
+    setsdata)
+        if [ -n "$2" ]; then
+            SHOW_DATA="$2"
+            write_config "SHOW_DATA" "$SHOW_DATA"
+            echo "已设置 SHOW_DATA: $SHOW_DATA"
+            exit 0
+        else
+            echo "请提供 SHOW_DATA 的值 (true/false)。"
+            exit 1
+        fi
+        ;;
+    setresponse)
+        if [ -n "$2" ]; then
+            SHOW_RESPONSE="$2"
+            write_config "SHOW_RESPONSE" "$SHOW_RESPONSE"
+            echo "已设置 SHOW_RESPONSE: $SHOW_RESPONSE"
+            exit 0
+        else
+            echo "请提供 SHOW_RESPONSE 的值 (true/false)。"
+            exit 1
+        fi
+        ;;
+    -sd|--show-data)
+        SHOW_DATA=true
+        shift
+        ;;
+    -sr|--show-response)
+        SHOW_RESPONSE=true
+        shift
+        ;;
+esac
+
+# 如果 URL 为空，提示用户输入
+if [ -z "$URL" ]; then
+    read -r -p "请输入 URL (留空则使用默认地址 $DEFAULT_URL): " URL
+    if [ -z "$URL" ]; then
+        URL="$DEFAULT_URL"
+    fi
+    write_config "URL" "$URL"
+fi
+
+# 如果 API_KEY 为空，提示用户输入，直到输入有效
+if [ -z "$API_KEY" ]; then
+    while [ -z "$API_KEY" ]; do
+        read -r -p "请输入 API_KEY: " API_KEY
+    done
+    write_config "API_KEY" "$API_KEY"
+fi
+
+# 如果 MODEL 为空，提示用户输入，直到输入有效
+if [ -z "$MODEL" ]; then
+    read -r -p "请输入模型 (留空则使用默认值 $DEFAULT_MODEL): " MODEL
+    if [ -z "$MODEL" ]; then
+        MODEL="$DEFAULT_MODEL"
+    fi
+    write_config "MODEL" "$MODEL"
+fi
+
+# 如果 MAX_TOKENS 为空，设置为默认值
+if [ -z "$MAX_TOKENS" ]; then
+    MAX_TOKENS="$DEFAULT_MAX_TOKENS"
+    write_config "MAX_TOKENS" "$MAX_TOKENS"
+fi
+
+# 如果 TEMPERATURE 为空，设置为默认值
+if [ -z "$TEMPERATURE" ]; then
+    TEMPERATURE="$DEFAULT_TEMPERATURE"
+    write_config "TEMPERATURE" "$TEMPERATURE"
+fi
+
+# 检查是否有额外的参数作为 POST 请求的主体
+if [ -n "$1" ] && [ "$1" != "seturl" ] && [ "$1" != "setkey" ] && [ "$1" != "setmodel" ] && [ "$1" != "setmax" ] && [ "$1" != "settemp" ] && [ "$1" != "setsdata" ] && [ "$1" != "setresponse" ] && [ "$1" != "-s" ] && [ "$1" != "--show-data" ] && [ "$1" != "--show-response" ] && [ "$1" != "-h" ] && [ "$1" != "--help" ] && [ "$1" != "-v" ] && [ "$1" != "--version" ]; then
+    USER_MESSAGE="$*"
+else
+    echo "请输入你要执行的操作。"
+    echo "使用 -h 或 --help 查看帮助信息。"
+    exit 1
+fi
+
+# 函数：清理字符串中的特殊字符
+clean_string() {
+    local input_string="$1"
+    # 移除所有非ASCII字符，并确保字符串是有效的UTF-8
+    echo "$input_string" | iconv -f utf-8 -t ascii//translit//ignore | sed 's/[[:space:]]\+/ /g' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
+}
+
+# 从/etc/os-release提取系统信息
+if [ -f /etc/os-release ]; then
+    distro_id=$(clean_string "$(grep "^ID=" /etc/os-release | cut -d'=' -f2 | tr -d '"')")
+    distro_version_id=$(clean_string "$(grep "^VERSION_ID=" /etc/os-release | cut -d'=' -f2 | tr -d '"')")
+    distro_pretty_name=$(clean_string "$(grep "^PRETTY_NAME=" /etc/os-release | cut -d'=' -f2 | tr -d '"')")
+else
+    distro_id="unknown"
+    distro_version_id="unknown"
+    distro_pretty_name="unknown"
+fi
+
+# 组合系统信息
+release="Distribution: ${distro_pretty_name}, ID: ${distro_id}, Version: ${distro_version_id}"
+release=$(clean_string "$release")
+id=$(clean_string "$(id)")
+ls=$(clean_string "$(ls -aF)")
+pwd=$(clean_string "$(pwd)")
+
+# 创建JSON数据
+data=$(cat <<EOF
+{
+    "model": "$MODEL",
+    "messages": [
+        {
+            "role": "system",
+            "content": "You are a command line translator. Your job is to translate user input into command line commands. Reply with ONLY a single JSON object, do not include any explanations or additional text. Format your response exactly like this: {\"command\": [\"ls\"],\"msg\": \"This command will list files and directories in current location\",\"code\": 0}. Command should be executable commands. You can provide multiple options in two ways: 1) For multiple different commands, use a 2D array like [[\"ls\",\"-la\"],[\"pwd\"]]. 2) For a single command with multiple arguments, use a 1D array like [\"ls\",\"-la\"]. Provide up to 10 options. Msg is the message to show user, code is the result: 0 for success, 1 for failure or error. Make sure your JSON is valid and properly formatted.IMPORTANT: Do not include markdown code block markers like triple backticks around your response."
+        },
+        {
+            "role": "system",
+            "content": "System information: Shell: $SHELL, System: $release, User: $id, Files: $ls, Path: $pwd"
+        },
+        {
+            "role": "user",
+            "content": "Current user"
+        },
+        {
+            "role": "assistant",
+            "content": "{\"command\":[\"whoami\"],\"msg\":\"This command will show current username\",\"code\":0}"
+        },
+        {
+            "role": "user",
+            "content": "$USER_MESSAGE"
+        }
+    ],
+    "max_tokens": $MAX_TOKENS,
+    "temperature": $TEMPERATURE,
+    "stream": false
+}
+EOF
+)
+
+# 清理JSON数据中的换行符和制表符
+data=$(echo "$data" | tr '\n' ' ' | tr -s ' ' | sed 's/^[ ]*//;s/[ ]*$//')
+
+# 如果SHOW_DATA为true，显示data内容
+if [ "$SHOW_DATA" = true ]; then
+    echo "Sending to API:"
+    echo "$data" | jq .
+fi
+
+# 创建一个临时文件
+temp_file=$(mktemp /tmp/response_body.XXXXXX)
+
+# 发送 POST 请求
+response=$(curl -s -w "%{http_code}" -o "$temp_file" "$URL" \
+-H "Content-Type: application/json" \
+-H "Authorization: Bearer $API_KEY" \
+-H "Accept: application/json" \
+-d "$data")
+
+# 将响应体保存到变量
+response_body=$(<"$temp_file")
+rm "$temp_file"
+
+# 如果SHOW_RESPONSE为true，显示response内容
+if [ "$SHOW_RESPONSE" = true ]; then
+    echo "API Response:"
+    echo "$response_body" | jq .
+fi
+
+# 判断状态码
+if [ "$response" -ne 200 ]; then
+  echo "Error: Request failed: $response_body"
+  exit 1
+fi
+
+# 提取 content
+content=$(echo "$response_body" | jq -r '.choices[0].message.content')
+if [ -z "$content" ] || [ "$content" = "null" ]; then
+    echo "Error: .choices[0].message.content is empty or missing"
+    echo "Response body content:"
+    echo "$response_body"
+    exit 1
+fi
+
+# 移除 Markdown 代码块标记（如果存在）
+if echo "$content" | head -n1 | grep -q '^```json$' && echo "$content" | tail -n1 | grep -q '^```$'; then
+    clean_content=$(echo "$content" | sed '1d;$d')
+else
+    clean_content="$content"
+fi
+
+# 尝试解析JSON
+if ! echo "$clean_content" | jq . >/dev/null 2>&1; then
+    echo "Error: Invalid JSON response from API"
+    echo "Raw response:"
+    echo "$clean_content"
+    exit 1
+fi
+
+# 提取字段
+msg=$(echo "$clean_content" | jq -r '.msg // empty')
+code=$(echo "$clean_content" | jq -r '.code // empty')
+commands=$(echo "$clean_content" | jq -r '.command // empty')
+
+# 检查必要字段是否存在
+if [ -z "$msg" ] || [ -z "$code" ] || [ -z "$commands" ]; then
+    echo "Error: Missing required fields in response"
+    echo "Response content:"
+    echo "$clean_content"
+    exit 1
+fi
+
+# 处理命令数组，区分一维和二维数组的情况
+process_commands() {
+    local commands="$1"
+    local result=()
+    
+    # 检查是否为数组
+    if ! echo "$commands" | jq -e 'if type=="array" then true else false end' >/dev/null 2>&1; then
+        echo "Error: Commands is not an array"
+        return 1
+    fi
+    
+    # 检查是否为二维数组
+    if echo "$commands" | jq -e 'if (.[0] | type=="array") then true else false end' >/dev/null 2>&1; then
+        # 处理二维数组，每个子数组作为一个命令
+        length=$(echo "$commands" | jq 'length')
+        for (( i=0; i<length; i++ )); do
+            cmd=$(echo "$commands" | jq -r ".[$i] | join(\" \")")
+            if [ -n "$cmd" ] && [ "$cmd" != "null" ]; then
+                result+=("$cmd")
+            fi
+        done
+    else
+        # 处理一维数组，整个数组作为一个命令
+        cmd=$(echo "$commands" | jq -r 'join(" ")')
+        if [ -n "$cmd" ] && [ "$cmd" != "null" ]; then
+            result+=("$cmd")
+        fi
+    fi
+    
+    # 输出处理后的命令
+    for (( i=0; i<${#result[@]}; i++ )); do
+        echo "$((i + 1)): ${result[$i]}"
+    done
+    echo "0 : Exit"
+    
+    # 提示用户选择
+    while true; do
+        read -r -p "Please select command to execute: " choice
+        if ! [[ "$choice" =~ ^[0-9]+$ ]]; then
+            echo "Invalid choice, must be a number"
+            continue
+        fi
+        
+        if [ "$choice" -eq 0 ]; then
+            echo "Exiting program."
+            return 2
+        elif [ "$choice" -ge 1 ] && [ "$choice" -le "${#result[@]}" ]; then
+            selected_command="${result[$((choice - 1))]}"
+            if [ -n "$selected_command" ]; then
+                echo "Executing command: $selected_command"
+                export TERM=xterm-256color
+                bash -i -c "$selected_command"
+                return 0
+            else
+                echo "Error: Invalid command selection"
+                continue
+            fi
+        else
+            echo "Invalid choice, please try again"
+            continue
+        fi
+    done
+}
+
+# 输出 msg
+echo "$msg"
+
+# 判断 code 是否不等于 0
+if [ "$code" -ne 0 ]; then
+    exit 1
+fi
+
+# 返回数据有效，与用户交互选择命令
+process_commands "$commands"
+exit $?
